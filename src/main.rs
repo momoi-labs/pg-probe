@@ -8,6 +8,7 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 use pg_probe::artifact::{self, ArtifactError};
 use pg_probe::contract::SnapshotStatus;
+use pg_probe::logging::{LogFormat, SERVICE_NAME};
 use pg_probe::{CaptureReport, DomainSelection};
 
 const EXIT_COMPLETE: u8 = 0;
@@ -36,6 +37,13 @@ const EXIT_INTERRUPTED: u8 = 130;
         results in a .sqlite.partial file. A second Ctrl+C has no effect."
 )]
 struct Cli {
+    /// Structured log output format (`json` or `pretty`). Defaults to `json`
+    /// for `analyze` and `mcp`. On `capture`, omitting this flag keeps the
+    /// default progress summary (or compact `pretty` output under `--verbose`
+    /// / `--quiet`).
+    #[arg(long, value_enum, env = "PG_PROBE_LOG_FORMAT", global = true)]
+    log_format: Option<LogFormat>,
+
     #[command(subcommand)]
     command: Command,
 
@@ -208,14 +216,14 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     match cli.command {
-        Command::Analyze(args) => analyze(args),
-        Command::Mcp(args) => mcp(args),
-        Command::Capture(args) => capture(args),
-        Command::Top(args) => top(args),
+        Command::Analyze(args) => analyze(args, cli.log_format),
+        Command::Mcp(args) => mcp(args, cli.log_format),
+        Command::Capture(args) => capture(args, cli.log_format),
+        Command::Top(args) => top(args, cli.log_format),
     }
 }
 
-fn top(args: TopArgs) -> ExitCode {
+fn top(args: TopArgs, log_format: Option<LogFormat>) -> ExitCode {
     if args.interval == 0 {
         eprintln!("pg-probe: --interval must be at least 1 second");
         return ExitCode::from(EXIT_USAGE);
@@ -226,10 +234,12 @@ fn top(args: TopArgs) -> ExitCode {
         username: args.username,
         dbname: args.dbname,
     };
-    match pg_probe::top::run(
+    let format = log_format.unwrap_or(LogFormat::Pretty);
+    match pg_probe::top::run_with_log_format(
         &params,
         std::time::Duration::from_secs(args.interval),
         args.verbose,
+        format,
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -239,63 +249,83 @@ fn top(args: TopArgs) -> ExitCode {
     }
 }
 
-fn analyze(args: AnalyzeArgs) -> ExitCode {
+fn analyze(args: AnalyzeArgs, log_format: Option<LogFormat>) -> ExitCode {
+    let format = log_format.unwrap_or(LogFormat::Json);
+    pg_probe::logging::init_logging(format);
+
     if !args.data_directory.is_dir() {
-        eprintln!(
-            "pg-probe: data directory does not exist or is not a directory: {}",
-            args.data_directory.display()
+        tracing::error!(
+            service.name = SERVICE_NAME,
+            data_directory = %args.data_directory.display(),
+            "data directory does not exist or is not a directory",
         );
         return ExitCode::from(EXIT_USAGE);
     }
 
-    eprintln!(
-        "pg-probe: review console listening on http://127.0.0.1:{}/console/",
-        args.port
-    );
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("pg-probe: failed to start async runtime: {error}");
+            tracing::error!(
+                service.name = SERVICE_NAME,
+                error = %error,
+                "failed to start async runtime",
+            );
             return ExitCode::from(EXIT_PERSIST);
         }
     };
     match runtime.block_on(pg_probe::review::serve(args.data_directory, args.port)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("pg-probe: review server failed: {error}");
+            tracing::error!(
+                service.name = SERVICE_NAME,
+                error = %error,
+                "review server failed",
+            );
             ExitCode::from(EXIT_PERSIST)
         }
     }
 }
 
 /// Stdout carries the protocol, so every message goes to stderr.
-fn mcp(args: McpArgs) -> ExitCode {
+fn mcp(args: McpArgs, log_format: Option<LogFormat>) -> ExitCode {
+    let format = log_format.unwrap_or(LogFormat::Json);
+    pg_probe::logging::init_logging(format);
+
     if !args.data_directory.is_dir() {
-        eprintln!(
-            "pg-probe: data directory does not exist or is not a directory: {}",
-            args.data_directory.display()
+        tracing::error!(
+            service.name = SERVICE_NAME,
+            data_directory = %args.data_directory.display(),
+            "data directory does not exist or is not a directory",
         );
         return ExitCode::from(EXIT_USAGE);
     }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("pg-probe: failed to start async runtime: {error}");
+            tracing::error!(
+                service.name = SERVICE_NAME,
+                error = %error,
+                "failed to start async runtime",
+            );
             return ExitCode::from(EXIT_PERSIST);
         }
     };
     match runtime.block_on(pg_probe::mcp::serve(args.data_directory)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("pg-probe: MCP server failed: {error}");
+            tracing::error!(
+                service.name = SERVICE_NAME,
+                error = %error,
+                "MCP server failed",
+            );
             ExitCode::from(EXIT_PERSIST)
         }
     }
 }
 
-fn capture(cli: CaptureArgs) -> ExitCode {
+fn capture(cli: CaptureArgs, log_format: Option<LogFormat>) -> ExitCode {
     let refresh = cli.refresh.unwrap_or_else(|| default_refresh(cli.interval));
-    let progress = init_logger(cli.quiet, cli.verbose, refresh.max(MIN_REFRESH));
+    let progress = init_logger(cli.quiet, cli.verbose, log_format, refresh.max(MIN_REFRESH));
 
     if let Err(error) = signal::install() {
         tracing::error!("failed to install signal handlers: {error}");
@@ -391,23 +421,26 @@ fn capture(cli: CaptureArgs) -> ExitCode {
     report_exit(result)
 }
 
-/// Installs the logger on stderr. `--quiet` keeps only errors and
-/// `--verbose` adds one structured line per collector outcome. The default
-/// shows a progress summary instead, returned so it can be ended.
-fn init_logger(quiet: bool, verbose: bool, refresh: Duration) -> Option<progress::Progress> {
-    let level = if quiet {
-        tracing::Level::ERROR
-    } else if verbose {
-        tracing::Level::INFO
-    } else {
+/// Installs the logger on stderr.
+///
+/// When `--log-format` (and `PG_PROBE_LOG_FORMAT`) is unset and neither
+/// `--quiet` nor `--verbose` is passed, the default progress summary is
+/// installed and returned so it can be ended cleanly. Otherwise a structured
+/// `tracing-subscriber` formatter is installed on stderr (defaulting to
+/// `pretty` for `--verbose`/`--quiet`), honoring `RUST_LOG` with a fallback of
+/// `error` for `--quiet` and `info` otherwise.
+fn init_logger(
+    quiet: bool,
+    verbose: bool,
+    log_format: Option<LogFormat>,
+    refresh: Duration,
+) -> Option<progress::Progress> {
+    if log_format.is_none() && !quiet && !verbose {
         return Some(progress::install(refresh));
-    };
-    tracing_subscriber::fmt()
-        .with_max_level(level)
-        .with_ansi(true)
-        .with_target(false)
-        .with_writer(std::io::stderr)
-        .init();
+    }
+    let format = log_format.unwrap_or(LogFormat::Pretty);
+    let default_level = if quiet { "error" } else { "info" };
+    pg_probe::logging::init_logging_with_default(format, default_level);
     None
 }
 
@@ -555,5 +588,17 @@ mod tests {
         assert!(parse_duration("10").is_err());
         assert!(parse_duration("10d").is_err());
         assert!(parse_duration("s").is_err());
+    }
+
+    #[test]
+    fn cli_parses_global_log_format_before_or_after_subcommand() {
+        let omitted = Cli::try_parse_from(["pg-probe", "capture"]).unwrap();
+        assert_eq!(omitted.log_format, None);
+
+        let before = Cli::try_parse_from(["pg-probe", "--log-format=json", "capture"]).unwrap();
+        assert_eq!(before.log_format, Some(LogFormat::Json));
+
+        let after = Cli::try_parse_from(["pg-probe", "analyze", "--log-format", "pretty"]).unwrap();
+        assert_eq!(after.log_format, Some(LogFormat::Pretty));
     }
 }

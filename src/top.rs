@@ -547,12 +547,24 @@ impl OsState {
 /// Runs the view. With `verbose`, the steps of the connection go to stderr,
 /// before the view takes the screen.
 pub fn run(params: &ConnectionParams, interval: Duration, verbose: bool) -> Result<(), TopError> {
+    run_with_log_format(params, interval, verbose, crate::logging::LogFormat::Pretty)
+}
+
+/// Runs the view like [`run`], formatting `--verbose` pre-TUI connection logs
+/// with `log_format`. The subscriber is scoped strictly to `connect` so logs
+/// never write to the terminal once the TUI owns the screen.
+pub fn run_with_log_format(
+    params: &ConnectionParams,
+    interval: Duration,
+    verbose: bool,
+    log_format: crate::logging::LogFormat,
+) -> Result<(), TopError> {
     let client = if verbose {
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::INFO)
-            .with_target(false)
-            .with_writer(io::stderr)
-            .finish();
+        let subscriber = crate::logging::make_subscriber(
+            log_format,
+            crate::logging::env_filter("info"),
+            io::stderr,
+        );
         tracing::subscriber::with_default(subscriber, || connect(params))?
     } else {
         connect(params)?
