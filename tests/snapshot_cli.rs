@@ -700,3 +700,148 @@ fn interval_without_duration_is_a_usage_error() {
         .assert()
         .code(2);
 }
+
+#[test]
+fn capture_log_format_json_emits_flat_ndjson_on_stderr() {
+    let directory = tempdir().unwrap();
+
+    let output = cargo_bin_cmd!("pg-probe")
+        .args(["capture", "--domain", "linux", "--log-format=json"])
+        .arg("--data-directory")
+        .arg(directory.path())
+        .env_remove("RUST_LOG")
+        .env_remove("PG_PROBE_LOG_FORMAT")
+        .assert();
+
+    let code = output.get_output().status.code().unwrap();
+    assert!(code == 0 || code == 1, "unexpected exit {code}");
+
+    let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    let stderr = String::from_utf8(output.get_output().stderr.clone()).unwrap();
+    assert!(stdout.is_empty(), "stdout must be empty, got: {stdout}");
+
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert!(!lines.is_empty(), "expected NDJSON lines on stderr");
+
+    let mut saw_outcome = false;
+    let mut saw_published = false;
+    for line in &lines {
+        let parsed: serde_json::Value =
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("invalid JSON line {line}: {e}"));
+        assert!(parsed.get("timestamp").and_then(|v| v.as_str()).is_some());
+        assert!(parsed.get("level").and_then(|v| v.as_str()).is_some());
+        assert!(parsed.get("target").and_then(|v| v.as_str()).is_some());
+        assert!(parsed.get("message").and_then(|v| v.as_str()).is_some());
+        assert!(
+            parsed.get("fields").is_none(),
+            "fields must be flattened: {parsed}"
+        );
+        if parsed["message"] == "collector outcome" && parsed["source"] == "linux.uname" {
+            saw_outcome = true;
+        }
+        if parsed["message"] == "complete snapshot published"
+            || parsed["message"] == "partial snapshot published (one or more sources failed)"
+        {
+            assert!(parsed["artifact"]
+                .as_str()
+                .is_some_and(|p| p.ends_with(".sqlite.gz")));
+            saw_published = true;
+        }
+    }
+    assert!(
+        saw_outcome,
+        "expected linux.uname collector outcome in stderr:\n{stderr}"
+    );
+    assert!(
+        saw_published,
+        "expected snapshot published event in stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn capture_env_var_pg_probe_log_format_json_emits_ndjson() {
+    let directory = tempdir().unwrap();
+
+    let output = cargo_bin_cmd!("pg-probe")
+        .args(["capture", "--domain", "linux"])
+        .arg("--data-directory")
+        .arg(directory.path())
+        .env_remove("RUST_LOG")
+        .env("PG_PROBE_LOG_FORMAT", "json")
+        .assert();
+
+    let code = output.get_output().status.code().unwrap();
+    assert!(code == 0 || code == 1, "unexpected exit {code}");
+
+    let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    let stderr = String::from_utf8(output.get_output().stderr.clone()).unwrap();
+    assert!(stdout.is_empty(), "stdout must be empty, got: {stdout}");
+    assert!(
+        !stderr.trim().is_empty(),
+        "expected NDJSON output on stderr"
+    );
+
+    for line in stderr.lines() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("invalid JSON line {line}: {e}"));
+        assert!(parsed.get("fields").is_none());
+    }
+}
+
+#[test]
+fn capture_log_format_json_with_quiet_suppresses_info_logs() {
+    let directory = tempdir().unwrap();
+
+    let output = cargo_bin_cmd!("pg-probe")
+        .args([
+            "capture",
+            "--domain",
+            "linux",
+            "--log-format=json",
+            "--quiet",
+        ])
+        .arg("--data-directory")
+        .arg(directory.path())
+        .env_remove("RUST_LOG")
+        .env_remove("PG_PROBE_LOG_FORMAT")
+        .assert();
+
+    let code = output.get_output().status.code().unwrap();
+    assert!(code == 0 || code == 1, "unexpected exit {code}");
+
+    let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    let stderr = String::from_utf8(output.get_output().stderr.clone()).unwrap();
+    assert!(stdout.is_empty(), "stdout must be empty, got: {stdout}");
+    assert!(
+        stderr.is_empty(),
+        "stderr should be empty with --log-format=json --quiet, got: {stderr}"
+    );
+}
+
+#[test]
+fn capture_log_format_pretty_emits_non_json_compact_logs() {
+    let directory = tempdir().unwrap();
+
+    let output = cargo_bin_cmd!("pg-probe")
+        .args(["capture", "--domain", "linux", "--log-format=pretty"])
+        .arg("--data-directory")
+        .arg(directory.path())
+        .env_remove("RUST_LOG")
+        .env_remove("PG_PROBE_LOG_FORMAT")
+        .assert();
+
+    let code = output.get_output().status.code().unwrap();
+    assert!(code == 0 || code == 1, "unexpected exit {code}");
+
+    let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    let stderr = String::from_utf8(output.get_output().stderr.clone()).unwrap();
+    assert!(stdout.is_empty(), "stdout must be empty, got: {stdout}");
+    assert!(stderr.contains("linux.uname"), "got stderr: {stderr}");
+    assert!(stderr.contains("collector outcome"), "got stderr: {stderr}");
+    for line in stderr.lines() {
+        assert!(
+            serde_json::from_str::<serde_json::Value>(line).is_err(),
+            "pretty log line must not be JSON: {line}"
+        );
+    }
+}

@@ -1,13 +1,15 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
-use std::collections::HashMap;
-
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, StatusCode};
+use axum::body::HttpBody;
+use axum::extract::{Path as AxumPath, Query, Request, State};
+use axum::http::{header, HeaderName, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -16,6 +18,12 @@ use rusqlite::types::ValueRef;
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use crate::logging::{self, TraceContext, SERVICE_NAME};
+
+const TRACEPARENT_HEADER: HeaderName = HeaderName::from_static("traceparent");
+const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
 
 #[derive(Clone)]
 struct AppState {
@@ -77,6 +85,17 @@ fn api_error(status: StatusCode, message: impl Into<String>) -> ApiError {
 pub async fn serve(data_directory: PathBuf, port: u16) -> Result<(), std::io::Error> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(address).await?;
+    let bound_port = listener
+        .local_addr()
+        .map(|addr| addr.port())
+        .unwrap_or(port);
+    tracing::info!(
+        service.name = SERVICE_NAME,
+        url = %format!("http://127.0.0.1:{bound_port}/console/"),
+        port = bound_port,
+        data_directory = %data_directory.display(),
+        "review console listening",
+    );
     axum::serve(listener, router(data_directory)).await
 }
 
@@ -94,6 +113,74 @@ pub fn router(data_directory: PathBuf) -> Router {
         .with_state(AppState {
             data_directory: Arc::new(data_directory),
         })
+        .layer(middleware::from_fn(http_logging_middleware))
+}
+
+async fn http_logging_middleware(request: Request, next: Next) -> Response {
+    let started = Instant::now();
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let incoming_traceparent = request
+        .headers()
+        .get(&TRACEPARENT_HEADER)
+        .and_then(|value| value.to_str().ok());
+    let trace_ctx = TraceContext::from_header(incoming_traceparent);
+    let request_id = Uuid::new_v4().to_string();
+
+    let mut response = next.run(request).await;
+
+    let status = response.status();
+    let status_code = status.as_u16();
+    let size_hint = response.body().size_hint();
+    let body_size = size_hint.exact().unwrap_or_else(|| size_hint.lower());
+    let duration_ms = logging::round_ms(started.elapsed());
+
+    if let Ok(value) = HeaderValue::from_str(&trace_ctx.traceparent_header()) {
+        response.headers_mut().insert(TRACEPARENT_HEADER, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&request_id) {
+        response.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+
+    if status.is_server_error() {
+        tracing::error!(
+            service.name = SERVICE_NAME,
+            trace_id = %trace_ctx.trace_id,
+            span_id = %trace_ctx.span_id,
+            http.request.method = %method,
+            http.response.status_code = status_code,
+            url.path = %path,
+            http.response.body.size = body_size,
+            duration_ms = duration_ms,
+            "http request completed",
+        );
+    } else if status.is_client_error() {
+        tracing::warn!(
+            service.name = SERVICE_NAME,
+            trace_id = %trace_ctx.trace_id,
+            span_id = %trace_ctx.span_id,
+            http.request.method = %method,
+            http.response.status_code = status_code,
+            url.path = %path,
+            http.response.body.size = body_size,
+            duration_ms = duration_ms,
+            "http request completed",
+        );
+    } else {
+        tracing::info!(
+            service.name = SERVICE_NAME,
+            trace_id = %trace_ctx.trace_id,
+            span_id = %trace_ctx.span_id,
+            http.request.method = %method,
+            http.response.status_code = status_code,
+            url.path = %path,
+            http.response.body.size = body_size,
+            duration_ms = duration_ms,
+            "http request completed",
+        );
+    }
+
+    response
 }
 
 async fn schema() -> Result<Json<Value>, ApiError> {
