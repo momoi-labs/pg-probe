@@ -3,6 +3,6 @@
 ---
 
 The review console and `pg-probe top` use the current Kiso releases. The
-console loads its fonts from the page head instead of a stylesheet import, and
-its version badge in the header follows the Kiso Badge, on the surface color
-with a border. In `top`, the selected row takes Kiso's refined gold tint.
+console fonts still load. The version badge in the console header now has a
+border on the surface color. The header is a little taller, and on phones the
+brand spacing is tighter. In `top`, the selected row is a deeper gold.
