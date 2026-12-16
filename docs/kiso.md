@@ -7,7 +7,7 @@ file has a bug.
 
 ## Contracts
 
-- Package: `@momoi-labs/kiso-react` 0.22.0 and `@momoi-labs/kiso` 1.0.0 in
+- Package: `@momoi-labs/kiso-react` 0.41.0 and `@momoi-labs/kiso` 1.20.0 in
   `web/`.
 - Contracts: `web/node_modules/@momoi-labs/kiso/kiso/`. Start at `AGENTS.md`.
 
@@ -45,6 +45,8 @@ file has a bug.
   quiet dot background on both placements; solid panel fill and theme paper
   tone. `data-theme` stays off so the console follows the system theme.
   Charts inherit these attributes and set no chart style props.
+  `web/index.html` loads Inter and JetBrains Mono with a `<link>` in its
+  head, since the Kiso stylesheet loads no fonts.
 - Show facts and derived values only. The screens carry no formulas: every
   derived value is documented in `docs/console-metrics.md`, which changes with
   the screen that shows the value. No thresholds, danger markers or health
@@ -171,15 +173,9 @@ each with its column title.
 ## Exceptions
 
 - The shell's brand shows the pg-probe emblem in place of a BrandMark, 32 px
-  high, with no fill behind it. Kiso 1.0's BrandMark holds a letter or a
+  high, with no fill behind it. Kiso 1.20's BrandMark holds a letter or a
   14 px line icon on the primary fill, and the emblem cannot be read at that
   size. Kiso needs a BrandMark for a product logo.
-- The shell's brand ends with the version in a `.badge .badge-neutral` span,
-  not a Badge: kiso-react 0.22 renders the neutral Badge without
-  `.badge-neutral`, so it has no fill. `ui.css` fills `.badge-neutral` with
-  `secondary`, as the terminal fills the version, where the Badge contract
-  says `surface` with a border. The version comes from `Cargo.toml` when the
-  console is built.
 - In print, the first block after the anchor in a report pane body has no
   top margin, since the anchor is an empty first child that Kiso's block
   spacing would count.
