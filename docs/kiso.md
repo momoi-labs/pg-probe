@@ -176,6 +176,9 @@ each with its column title.
   high, with no fill behind it. Kiso 1.20's BrandMark holds a letter or a
   14 px line icon on the primary fill, and the emblem cannot be read at that
   size. Kiso needs a BrandMark for a product logo.
+- Up to 640px the shell's brand keeps 4 px between the emblem, the name and
+  the version badge instead of 8 px. With Kiso's Header padding, the name
+  would otherwise wrap after "pg-" on a 390 px phone.
 - In print, the first block after the anchor in a report pane body has no
   top margin, since the anchor is an empty first child that Kiso's block
   spacing would count.

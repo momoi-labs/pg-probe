@@ -340,6 +340,11 @@ p.report-notes {
 .brand-emblem .brand-probe {
   fill: light-dark(#9d7832, #cba65e);
 }
+@media (max-width: 640px) {
+  .brand {
+    gap: var(--spacing-xs);
+  }
+}
 
 /* A Sparkline in a table cell. It keeps one width, since a Sparkline does
    not redraw when the columns of a printed table change width. */
