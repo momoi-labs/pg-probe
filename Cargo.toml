@@ -29,7 +29,7 @@ webpki-roots = "1.0.6"
 rmcp = { version = "3.7.0", default-features = false, features = ["macros", "server", "transport-io"] }
 ratatui = "0.30.2"
 sqlformat = "0.5.0"
-tui-kiso = "0.5.0"
+tui-kiso = { version = "0.5.0", default-features = false, features = ["crossterm"] }
 kiso-tokens = "0.9.1"
 
 [dev-dependencies]
