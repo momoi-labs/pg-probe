@@ -1,5 +1,26 @@
 # pg-probe
 
+## 0.7.0
+
+### Minor Changes
+
+- 595bc9d: `pg-probe` now supports structured logging via `--log-format <json|pretty>` (or
+  `PG_PROBE_LOG_FORMAT`) and `RUST_LOG` filtering, with all logs written to
+  `stderr`. `pg-probe analyze` and `pg-probe mcp` default to flat
+  OpenTelemetry-aligned NDJSON, and `pg-probe analyze` logs completed HTTP
+  requests while propagating W3C `traceparent` and `x-request-id` headers.
+  `pg-probe capture` keeps its default progress view when `--log-format` is
+  omitted and emits flat NDJSON when `--log-format=json` or
+  `PG_PROBE_LOG_FORMAT=json` is set.
+
+### Patch Changes
+
+- d9b0c7a: The review console and `pg-probe top` use the current Kiso releases. The version
+  badge in the console header now has a border on the surface color. The header is
+  a little taller, and on phones the brand spacing is tighter. On screens wider
+  than 1280px, the console now uses the full width. In `top`, the selected row is
+  a deeper gold.
+
 ## 0.6.1
 
 ### Patch Changes
